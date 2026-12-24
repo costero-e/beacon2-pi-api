@@ -122,7 +122,7 @@ jobs:
         if: steps.changes.outputs.changed == 'true'
         uses: peter-evans/create-pull-request@v7
         with:
-          token: ${{ secrets.PR_AUTOMATION_TOKEN }}
+          token: ${{ secrets.COPILOT_AGENT_TOKEN }}
           branch: security/trivy-auto-remediation
           delete-branch: false
           draft: false
