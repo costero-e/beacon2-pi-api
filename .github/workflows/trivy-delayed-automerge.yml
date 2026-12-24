@@ -26,7 +26,7 @@ jobs:
     steps:
       - name: Check and merge eligible Trivy PR
         env:
-          GH_TOKEN: ${{ secrets.PR_AUTOMATION_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
