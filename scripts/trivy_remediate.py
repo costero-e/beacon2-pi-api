@@ -343,13 +343,11 @@ def write_report(
     lines.extend(["", "## Secret findings", ""])
 
     if secrets:
-        for item in secrets:
-            line = item["line"] or "unknown"
-            lines.append(
-                f"- **{item['id']}** ({item['severity']}); "
-                f"{item['target']}, line {line}. "
-                "Secret value omitted. Rotate exposed credentials."
-            )
+        lines.append(
+            "- Secret findings detected. Detailed secret-derived metadata is "
+            "intentionally excluded from this report. Review Trivy output in a "
+            "restricted environment and rotate exposed credentials."
+        )
     else:
         lines.append("- None.")
 
