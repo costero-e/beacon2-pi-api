@@ -140,15 +140,25 @@ jobs:
         id: policy
         if: steps.changes.outputs.changed == 'true'
         run: |
+          if [ ! -f security-remediation-report.md ]; then
+            echo "::warning::Remediation report not found. Automatic merging disabled."
+            echo "days=-1" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           DAYS=$(python - <<'PY'
           import re
           from pathlib import Path
 
-          report = Path("security-remediation-report.md").read_text()
+          report = Path("security-remediation-report.md").read_text(
+              encoding="utf-8"
+          )
+
           match = re.search(
               r"<!-- trivy-merge-delay-days:\s*(-?\d+)\s*-->",
               report
           )
+
           print(match.group(1) if match else "-1")
           PY
           )
