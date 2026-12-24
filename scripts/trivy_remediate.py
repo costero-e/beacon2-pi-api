@@ -297,13 +297,10 @@ def write_report(
     lines.extend(["", "### Secret findings", ""])
 
     if secrets:
-        for item in secrets:
-            line = item["line"] if item["line"] is not None else "unknown"
-            lines.append(
-                f"- **{item['id']}** — severity: {item['severity']}; "
-                f"file: {item['target']}; line: {line}. "
-                "Secret value intentionally omitted."
-            )
+        lines.append(
+            f"- {len(secrets)} secret finding(s) detected. "
+            "Details are intentionally omitted from persisted reports."
+        )
     else:
         lines.append("- None found.")
 
