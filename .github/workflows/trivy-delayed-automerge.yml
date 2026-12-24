@@ -105,15 +105,27 @@ jobs:
 
               print(f"PR #{number}: enabling GitHub auto-merge.")
 
-              subprocess.run(
+              result = subprocess.run(
                   [
                       "gh", "pr", "merge", str(number),
                       "--repo", os.environ["REPOSITORY"],
                       "--auto",
                       "--squash"
                   ],
-                  check=True
+                  capture_output=True,
+                  text=True
               )
+
+              if result.returncode != 0:
+                  print(f"PR #{number}: could not enable auto-merge.")
+                  if result.stdout:
+                      print(result.stdout)
+                  if result.stderr:
+                      print(result.stderr)
+                  continue
+
+              if result.stdout:
+                  print(result.stdout)
 
               print(f"PR #{number}: auto-merge enabled.")
           PY
