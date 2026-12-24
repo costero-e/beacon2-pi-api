@@ -1,5 +1,5 @@
 
-name: Trivy Delayed Auto-Merge
+name: Trivy Delayed Auto Merge
 
 on:
   schedule:
@@ -15,84 +15,101 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  delayed-merge:
+  delayed-auto-merge:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
-      - name: Check eligible Trivy pull requests
+      - name: Check and merge eligible Trivy PR
         env:
-          GH_TOKEN: ${{ secrets.COPILOT_AGENT_TOKEN }}
-          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.PR_AUTOMATION_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
 
-          PR_NUMBERS=$(gh pr list \
-            --repo "$GH_REPO" \
+          echo "Checking Trivy remediation PRs in $REPOSITORY"
+
+          PRS=$(gh pr list \
+            --repo "$REPOSITORY" \
             --state open \
-            --head "security/trivy-auto-remediation" \
-            --json number \
-            --jq '.[].number')
+            --base main \
+            --head security/trivy-auto-remediation \
+            --json number,createdAt,body,isDraft,baseRefName,headRefName)
 
-          if [ -z "$PR_NUMBERS" ]; then
-            echo "No open Trivy remediation PRs."
-            exit 0
-          fi
-
-          for PR in $PR_NUMBERS; do
-            echo "Checking PR #$PR"
-
-            PR_DATA=$(gh pr view "$PR" \
-              --repo "$GH_REPO" \
-              --json createdAt,body,isDraft)
-
-            IS_DRAFT=$(echo "$PR_DATA" | jq -r '.isDraft')
-
-            if [ "$IS_DRAFT" = "true" ]; then
-              echo "PR #$PR is still a draft. Skipping."
-              continue
-            fi
-
-            DAYS=$(echo "$PR_DATA" | jq -r '
-              try (
-                .body |
-                capture("<!-- trivy-merge-delay-days: (?<days>-?[0-9]+) -->").days
-              )
-              catch "-1"
-            ')
-
-            if ! [[ "$DAYS" =~ ^[0-9]+$ ]]; then
-              echo "PR #$PR has no valid automatic merge policy. Skipping."
-              continue
-            fi
-
-            CREATED_AT=$(echo "$PR_DATA" | jq -r '.createdAt')
-
-            DUE_EPOCH=$(python - "$CREATED_AT" "$DAYS" <<'PY'
+          python - "$PRS" <<'PY'
+          import json
+          import re
+          import subprocess
           import sys
-          from datetime import datetime, timedelta
+          from datetime import datetime, timezone
 
-          created = datetime.fromisoformat(
-              sys.argv[1].replace("Z", "+00:00")
-          )
-          due = created + timedelta(days=int(sys.argv[2]))
-          print(int(due.timestamp()))
+          prs = json.loads(sys.argv[1])
+
+          if not prs:
+              print("No matching open Trivy PR targeting main.")
+              sys.exit(0)
+
+          for pr in prs:
+              number = pr["number"]
+
+              # Strictly restrict the destination and source branches.
+              if pr["baseRefName"] != "main":
+                  print(f"PR #{number}: not targeting main. Skipping.")
+                  continue
+
+              if pr["headRefName"] != "security/trivy-auto-remediation":
+                  print(f"PR #{number}: unexpected source branch. Skipping.")
+                  continue
+
+              if pr["isDraft"]:
+                  print(f"PR #{number}: still a draft. Skipping.")
+                  continue
+
+              body = pr.get("body") or ""
+
+              match = re.search(
+                  r"<!--\s*trivy-merge-delay-days:\s*(-?\d+)\s*-->",
+                  body
+              )
+
+              if not match:
+                  print(f"PR #{number}: merge policy marker missing. Skipping.")
+                  continue
+
+              delay_days = int(match.group(1))
+
+              if delay_days < 0:
+                  print(f"PR #{number}: automatic merging disabled by policy.")
+                  continue
+
+              created_at = datetime.fromisoformat(
+                  pr["createdAt"].replace("Z", "+00:00")
+              )
+
+              elapsed_days = (
+                  datetime.now(timezone.utc) - created_at
+              ).total_seconds() / 86400
+
+              print(
+                  f"PR #{number}: {elapsed_days:.2f} days old; "
+                  f"required delay: {delay_days} days."
+              )
+
+              if elapsed_days < delay_days:
+                  print(f"PR #{number}: waiting for eligibility.")
+                  continue
+
+              print(f"PR #{number}: enabling GitHub auto-merge.")
+
+              subprocess.run(
+                  [
+                      "gh", "pr", "merge", str(number),
+                      "--repo", __import__("os").environ["REPOSITORY"],
+                      "--auto",
+                      "--squash"
+                  ],
+                  check=True
+              )
+
+              print(f"PR #{number}: auto-merge enabled.")
           PY
-            )
-
-            NOW_EPOCH=$(date -u +%s)
-
-            if [ "$NOW_EPOCH" -lt "$DUE_EPOCH" ]; then
-              echo "PR #$PR is not eligible yet."
-              continue
-            fi
-
-            echo "PR #$PR has reached its $DAYS-day waiting period."
-
-            # GitHub enforces required reviews and status checks.
-            gh pr merge "$PR" \
-              --repo "$GH_REPO" \
-              --auto \
-              --squash || {
-                echo "::warning::Could not enable auto-merge for PR #$PR"
-              }
-          done
