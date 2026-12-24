@@ -3,8 +3,10 @@
 
 import argparse
 import json
+import os
 import re
 from pathlib import Path
+from cryptography.fernet import Fernet
 
 
 # --------------------------------------------------
@@ -24,6 +26,16 @@ def safe_text(value, limit=250):
     text = re.sub(r"[\x00-\x1f\x7f]", "", text)
 
     return text[:limit]
+
+
+def _load_report_encryption_key():
+    key = os.environ.get("TRIVY_REPORT_KEY")
+    if not key:
+        raise SystemExit(
+            "ERROR: TRIVY_REPORT_KEY is not set. "
+            "Provide a Fernet key to encrypt the output report."
+        )
+    return key.encode("utf-8")
 
 
 def load_json(path):
@@ -365,10 +377,12 @@ def generate_report(findings, applied, output):
 
     report_text = "\n".join(lines) + "\n"
 
-    Path(output).write_text(
-        report_text,
-        encoding="utf-8"
+    key = _load_report_encryption_key()
+    encrypted_report = Fernet(key).encrypt(
+        report_text.encode("utf-8")
     )
+
+    Path(output).write_bytes(encrypted_report)
 
 
 # --------------------------------------------------
