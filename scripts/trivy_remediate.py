@@ -7,15 +7,33 @@ import re
 from pathlib import Path
 
 
+# --------------------------------------------------
+# Safe text handling
+# --------------------------------------------------
+
+def safe_text(value, limit=250):
+    """
+    Return sanitized text for reports.
+    Never use this function to process actual credentials.
+    """
+    if value is None:
+        return "Unknown"
+
+    text = str(value)
+    text = re.sub(r"[\r\n\t]+", " ", text)
+    text = re.sub(r"[\x00-\x1f\x7f]", "", text)
+
+    return text[:limit]
+
+
 def load_json(path):
     with open(path, encoding="utf-8") as file:
         return json.load(file)
 
 
-def safe_text(value):
-    """Keep reports free of multiline or accidental secret content."""
-    return re.sub(r"[\r\n\t]+", " ", str(value or ""))[:250]
-
+# --------------------------------------------------
+# Python dependency remediation
+# --------------------------------------------------
 
 def update_requirements(finding):
     package = finding.get("PkgName", "")
@@ -25,28 +43,44 @@ def update_requirements(finding):
         return False
 
     path = Path("requirements.txt")
+
     if not path.exists():
         return False
 
-    lines = path.read_text(encoding="utf-8").splitlines()
+    lines = path.read_text(
+        encoding="utf-8"
+    ).splitlines()
+
     changed = False
     output = []
 
     for line in lines:
+
+        # Only support simple package declarations.
         match = re.match(
             r"^(\s*)([A-Za-z0-9_.-]+)(\[[^\]]+\])?"
             r"(\s*)(.*)$",
             line
         )
 
-        if not match or match.group(2).lower() != package.lower():
+        if not match:
             output.append(line)
             continue
 
         indent, name, extras, spacing, remainder = match.groups()
 
-        # Only rewrite simple requirement declarations.
-        if remainder.strip() and not remainder.lstrip().startswith(("=", ">", "<", "!", "~")):
+        if name.lower() != package.lower():
+            output.append(line)
+            continue
+
+        # Do not rewrite environment markers, URLs,
+        # editable installs, or complex constraints.
+        if (
+            "@" in remainder
+            or ";" in remainder
+            or "#" in remainder
+            or "," in remainder
+        ):
             output.append(line)
             continue
 
@@ -60,13 +94,21 @@ def update_requirements(finding):
         output.append(
             f"{indent}{name}{extras or ''}=={fixed}"
         )
+
         changed = True
 
     if changed:
-        path.write_text("\n".join(output) + "\n", encoding="utf-8")
+        path.write_text(
+            "\n".join(output) + "\n",
+            encoding="utf-8"
+        )
 
     return changed
 
+
+# --------------------------------------------------
+# npm dependency remediation
+# --------------------------------------------------
 
 def update_npm(finding):
     package = finding.get("PkgName", "")
@@ -76,17 +118,22 @@ def update_npm(finding):
         return False
 
     path = Path("adminui/package.json")
+
     if not path.exists():
         return False
 
     data = load_json(path)
     changed = False
 
-    for section in ("dependencies", "devDependencies",
-                    "optionalDependencies"):
-        deps = data.get(section, {})
-        if package in deps:
-            deps[package] = fixed
+    for section in (
+        "dependencies",
+        "devDependencies",
+        "optionalDependencies"
+    ):
+        dependencies = data.get(section, {})
+
+        if package in dependencies:
+            dependencies[package] = fixed
             changed = True
 
     if changed:
@@ -98,41 +145,46 @@ def update_npm(finding):
     return changed
 
 
+# --------------------------------------------------
+# Approved remediation rules
+# --------------------------------------------------
+
 def apply_rules(findings, rules):
+
     applied = []
 
     for category, items in findings.items():
+
         for finding in items:
+
             finding_id = (
                 finding.get("VulnerabilityID")
-                or finding.get("ID")
                 or finding.get("RuleID")
-                or finding.get("Category")
+                or finding.get("ID")
                 or ""
             )
 
-            target = finding.get("Target", "")
-            title = finding.get("Title", "")
-
             for rule in rules:
+
                 if rule.get("category") != category:
                     continue
 
                 if rule.get("id") != finding_id:
                     continue
 
-                rule_file = Path(rule["file"])
+                if category == "secrets":
+                    if not rule.get("secret_remediation", False):
+                        continue
 
-                if not rule_file.exists():
+                file_path = Path(rule["file"])
+
+                if not file_path.exists():
                     continue
 
-                # Secret changes must be explicitly configured.
-                if category == "secrets" and not rule.get(
-                    "secret_remediation", False
-                ):
-                    continue
+                original = file_path.read_text(
+                    encoding="utf-8"
+                )
 
-                original = rule_file.read_text(encoding="utf-8")
                 updated, count = re.subn(
                     rule["pattern"],
                     rule["replacement"],
@@ -140,31 +192,28 @@ def apply_rules(findings, rules):
                     count=rule.get("count", 1)
                 )
 
-                if count:
-                    rule_file.write_text(
-                        updated, encoding="utf-8"
+                if count > 0:
+
+                    file_path.write_text(
+                        updated,
+                        encoding="utf-8"
                     )
+
                     applied.append(
-                        f"{category}: {finding_id} in {rule_file}"
+                        f"{category}: {finding_id} "
+                        f"in {file_path}"
                     )
+
                     break
 
     return applied
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--report", required=True)
-    parser.add_argument("--rules", required=True)
-    parser.add_argument("--output", required=True)
-    args = parser.parse_args()
+# --------------------------------------------------
+# Trivy result parsing
+# --------------------------------------------------
 
-    report_path = Path(args.report)
-    if not report_path.exists():
-        raise SystemExit("Trivy report was not generated.")
-
-    report = load_json(report_path)
-    rules = load_json(args.rules)
+def parse_findings(report):
 
     findings = {
         "vulnerabilities": [],
@@ -173,131 +222,262 @@ def main():
     }
 
     for result in report.get("Results", []):
-        target = result.get("Target", "")
 
+        target = safe_text(result.get("Target", "Unknown"))
+
+        # Vulnerabilities
         for item in result.get("Vulnerabilities", []):
-            item["Target"] = target
-            findings["vulnerabilities"].append(item)
 
+            findings["vulnerabilities"].append({
+                "VulnerabilityID": safe_text(
+                    item.get("VulnerabilityID")
+                ),
+                "PkgName": safe_text(item.get("PkgName")),
+                "InstalledVersion": safe_text(
+                    item.get("InstalledVersion")
+                ),
+                "FixedVersion": safe_text(
+                    item.get("FixedVersion")
+                ),
+                "Severity": safe_text(item.get("Severity")),
+                "Target": target
+            })
+
+        # Misconfigurations
         for item in result.get("Misconfigurations", []):
-            item["Target"] = target
-            findings["misconfigurations"].append(item)
 
+            findings["misconfigurations"].append({
+                "ID": safe_text(item.get("ID")),
+                "Title": safe_text(item.get("Title")),
+                "Severity": safe_text(item.get("Severity")),
+                "Target": target
+            })
+
+        # Secrets: explicitly exclude Match, Code,
+        # Secret, and other potentially sensitive fields.
         for item in result.get("Secrets", []):
-            item["Target"] = target
-            findings["secrets"].append(item)
 
-    total = sum(len(items) for items in findings.values())
+            findings["secrets"].append({
+                "RuleID": safe_text(item.get("RuleID")),
+                "Severity": safe_text(item.get("Severity")),
+                "Target": target,
+                "StartLine": item.get("StartLine"),
+                "EndLine": item.get("EndLine")
+            })
+
+    return findings
+
+
+# --------------------------------------------------
+# Markdown report
+# --------------------------------------------------
+
+def generate_report(findings, applied, output):
+
+    total = sum(
+        len(items)
+        for items in findings.values()
+    )
+
+    lines = [
+        "# Trivy Automatic Remediation Report",
+        "",
+        f"Total HIGH/CRITICAL findings: {total}",
+        "",
+        "## Vulnerabilities",
+        ""
+    ]
+
+    for item in findings["vulnerabilities"]:
+
+        lines.append(
+            f"- **{safe_text(item['VulnerabilityID'])}** "
+            f"| Package: {safe_text(item['PkgName'])} "
+            f"| Installed: {safe_text(item['InstalledVersion'])} "
+            f"| Fixed: {safe_text(item['FixedVersion'])} "
+            f"| Severity: {safe_text(item['Severity'])} "
+            f"| File: `{safe_text(item['Target'])}`"
+        )
+
+    lines.extend([
+        "",
+        "## Misconfigurations",
+        ""
+    ])
+
+    for item in findings["misconfigurations"]:
+
+        lines.append(
+            f"- **{safe_text(item['ID'])}** "
+            f"| {safe_text(item['Title'])} "
+            f"| Severity: {safe_text(item['Severity'])} "
+            f"| File: `{safe_text(item['Target'])}`"
+        )
+
+    lines.extend([
+        "",
+        "## Secret Findings",
+        "",
+        "Secret values are intentionally excluded from this report.",
+        ""
+    ])
+
+    for item in findings["secrets"]:
+
+        lines.append(
+            f"- Rule: **{safe_text(item['RuleID'])}** "
+            f"| Severity: {safe_text(item['Severity'])} "
+            f"| File: `{safe_text(item['Target'])}` "
+            f"| Line: {item['StartLine'] or 'Unknown'}"
+        )
+
+    lines.extend([
+        "",
+        "## Automatic Changes Applied",
+        ""
+    ])
+
+    if applied:
+
+        for change in applied:
+            lines.append(f"- {safe_text(change)}")
+
+    else:
+        lines.append("No automatic changes were applied.")
+
+    lines.extend([
+        "",
+        "## Security Recommendations",
+        "",
+        "- Rotate all exposed credentials.",
+        "- Store replacement credentials in GitHub Secrets.",
+        "- Review all dependency upgrades.",
+        "- Review all configuration changes.",
+        "- Verify that findings are resolved before merging.",
+        "- Check Git history for previously committed secrets.",
+        "",
+        "## Important",
+        "",
+        "This PR is automatically generated. "
+        "A finding is not considered resolved merely because "
+        "a remediation change was attempted."
+    ])
+
+    report_text = "\n".join(lines) + "\n"
+
+    Path(output).write_text(
+        report_text,
+        encoding="utf-8"
+    )
+
+
+# --------------------------------------------------
+# Main
+# --------------------------------------------------
+
+def main():
+
+    parser = argparse.ArgumentParser(
+        description="Free Trivy automatic remediation"
+    )
+
+    parser.add_argument(
+        "--report",
+        required=True
+    )
+
+    parser.add_argument(
+        "--rules",
+        required=True
+    )
+
+    parser.add_argument(
+        "--output",
+        required=True
+    )
+
+    args = parser.parse_args()
+
+    report_path = Path(args.report)
+    rules_path = Path(args.rules)
+
+    if not report_path.exists():
+        raise SystemExit(
+            "ERROR: Trivy JSON report does not exist."
+        )
+
+    if not rules_path.exists():
+        raise SystemExit(
+            "ERROR: Remediation rules file does not exist."
+        )
+
+    report = load_json(report_path)
+    rules = load_json(rules_path)
+
+    findings = parse_findings(report)
+
+    total = sum(
+        len(items)
+        for items in findings.values()
+    )
+
+    print(f"Total findings: {total}")
 
     if total == 0:
         print("No HIGH or CRITICAL findings.")
         return
 
     applied = []
-    pending = []
 
     # Dependency updates
     for item in findings["vulnerabilities"]:
-        fixed = item.get("FixedVersion")
-        package = item.get("PkgName", "")
-        target = item.get("Target", "")
 
         changed = False
 
-        if fixed and target.endswith("requirements.txt"):
+        if item["FixedVersion"] == "Unknown":
+            continue
+
+        if item["Target"].endswith("requirements.txt"):
             changed = update_requirements(item)
 
-        elif fixed and target.endswith("package-lock.json"):
+        elif item["Target"].endswith("package-lock.json"):
+            # package-lock is generated from package.json.
+            # Do not edit the lockfile directly.
+            changed = False
+
+        elif item["Target"].endswith("package.json"):
             changed = update_npm(item)
 
-        # package-lock.json is generated from package.json.
         if changed:
             applied.append(
-                f"Dependency update: {package} -> {fixed}"
-            )
-        else:
-            pending.append(
-                f"Dependency: {package}; "
-                f"installed: {item.get('InstalledVersion', 'unknown')}; "
-                f"fixed: {fixed or 'no fixed version supplied'}; "
-                f"file: {target}"
+                f"Dependency update: {item['PkgName']} "
+                f"to {item['FixedVersion']}"
             )
 
-    # Apply explicitly configured rules.
-    rule_changes = apply_rules(findings, rules)
-    applied.extend(rule_changes)
-
-    # Report all findings, without exposing secret values.
-    lines = [
-        "# Trivy automatic remediation report",
-        "",
-        f"Total HIGH/CRITICAL findings: {total}",
-        "",
-        "## Findings",
-        ""
-    ]
-
-    for category, items in findings.items():
-        lines.append(f"### {category.title()} ({len(items)})")
-
-        for item in items:
-            finding_id = (
-                item.get("VulnerabilityID")
-                or item.get("ID")
-                or item.get("RuleID")
-                or item.get("Category")
-                or "Unknown"
-            )
-
-            lines.append(
-                f"- **{safe_text(finding_id)}** — "
-                f"{safe_text(item.get('Title', 'Finding'))}; "
-                f"severity: {safe_text(item.get('Severity', 'unknown'))}; "
-                f"file: `{safe_text(item.get('Target', 'unknown'))}`"
-            )
-
-        lines.append("")
-
-    lines.extend(["## Changes applied", ""])
-
-    if applied:
-        lines.extend(f"- {safe_text(change)}" for change in applied)
-    else:
-        lines.append("No automatic changes were applied.")
-
-    lines.extend(["", "## Items requiring review", ""])
-
-    if pending:
-        lines.extend(f"- {safe_text(item)}" for item in pending)
-    else:
-        lines.append(
-            "No dependency findings were left pending by the updater."
-        )
-
-    lines.extend([
-        "",
-        "## Secret handling",
-        "",
-        "Secret values are intentionally excluded from this report. "
-        "Rotate exposed credentials and configure replacements in "
-        "GitHub Secrets. Removing a secret from a file does not "
-        "invalidate the exposed credential.",
-        "",
-        "## Review requirements",
-        "",
-        "This is an automatically generated draft. Review all changes, "
-        "run application tests, and confirm the findings are resolved "
-        "before merging."
-    ])
-
-    Path(args.output).write_text(
-        "\n".join(lines) + "\n",
-        encoding="utf-8"
+    # Approved configuration and secret rules
+    rule_changes = apply_rules(
+        findings,
+        rules
     )
 
-    print(f"Findings: {total}")
+    applied.extend(rule_changes)
+
+    # Generate report
+    generate_report(
+        findings,
+        applied,
+        args.output
+    )
+
     print(f"Automatic changes: {len(applied)}")
-    print(f"Pending review items: {len(pending)}")
+
+    print(
+        f"Unresolved findings: "
+        f"{total - len(applied)} (approximate; "
+        "changes may address multiple findings)"
+    )
+
+    print(f"Report written to: {args.output}")
 
 
 if __name__ == "__main__":
