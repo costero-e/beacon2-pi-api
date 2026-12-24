@@ -5,7 +5,7 @@ on:
   schedule:
     - cron: "* * * * *"
   workflow_dispatch:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
     branches:
       - main
@@ -45,6 +45,7 @@ jobs:
           import re
           import subprocess
           import sys
+          import os
           from datetime import datetime, timezone
 
           prs = json.loads(sys.argv[1])
@@ -56,7 +57,6 @@ jobs:
           for pr in prs:
               number = pr["number"]
 
-              # Strictly restrict the destination and source branches.
               if pr["baseRefName"] != "main":
                   print(f"PR #{number}: not targeting main. Skipping.")
                   continue
@@ -83,7 +83,7 @@ jobs:
               delay_days = int(match.group(1))
 
               if delay_days < 0:
-                  print(f"PR #{number}: automatic merging disabled by policy.")
+                  print(f"PR #{number}: automatic merging disabled.")
                   continue
 
               created_at = datetime.fromisoformat(
@@ -108,7 +108,7 @@ jobs:
               subprocess.run(
                   [
                       "gh", "pr", "merge", str(number),
-                      "--repo", __import__("os").environ["REPOSITORY"],
+                      "--repo", os.environ["REPOSITORY"],
                       "--auto",
                       "--squash"
                   ],
