@@ -45,7 +45,7 @@ jobs:
           scan-type: fs
           scan-ref: .
           scanners: vuln,misconfig,secret
-          severity: HIGH,CRITICAL
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
           format: json
           output: trivy-results.json
           exit-code: "0"
@@ -118,13 +118,14 @@ jobs:
           fi
 
       - name: Create remediation pull request
+        id: create-pr
         if: steps.changes.outputs.changed == 'true'
         uses: peter-evans/create-pull-request@v7
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.PR_AUTOMATION_TOKEN }}
           branch: security/trivy-auto-remediation
           delete-branch: false
-          draft: true
+          draft: false
           title: "Security: automatic Trivy remediation"
           commit-message: "security: apply automatic Trivy fixes"
           body-path: security-remediation-report.md
@@ -134,6 +135,41 @@ jobs:
             adminui/package.json
             adminui/package-lock.json
             security-remediation-report.md
+
+      - name: Read automatic merge policy
+        id: policy
+        if: steps.changes.outputs.changed == 'true'
+        run: |
+          DAYS=$(python - <<'PY'
+          import re
+          from pathlib import Path
+
+          report = Path("security-remediation-report.md").read_text()
+          match = re.search(
+              r"<!-- trivy-merge-delay-days:\s*(-?\d+)\s*-->",
+              report
+          )
+          print(match.group(1) if match else "-1")
+          PY
+          )
+
+          echo "days=$DAYS" >> "$GITHUB_OUTPUT"
+          echo "Automatic merge delay: $DAYS days"
+
+      - name: Enable immediate Critical auto-merge
+        if: |
+          steps.changes.outputs.changed == 'true' &&
+          steps.policy.outputs.days == '0'
+        env:
+          GH_TOKEN: ${{ secrets.PR_AUTOMATION_TOKEN }}
+          PR_NUMBER: ${{ steps.create-pr.outputs.pull-request-number }}
+        run: |
+          if [ -z "$PR_NUMBER" ]; then
+            echo "No pull request number was returned."
+            exit 1
+          fi
+
+          gh pr merge "$PR_NUMBER" --auto --squash
 
       - name: Upload sanitized remediation report
         if: always() && hashFiles('security-remediation-report.md') != ''

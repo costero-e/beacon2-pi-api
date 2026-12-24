@@ -6,7 +6,36 @@ import re
 from pathlib import Path
 
 
-SEVERITIES = {"HIGH", "CRITICAL"}
+SEVERITIES = {"UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"}
+
+def get_merge_delay(vulnerabilities, misconfigurations, secrets):
+    delays = {
+        "CRITICAL": 0,
+        "HIGH": 7,
+        "MEDIUM": 30,
+        "LOW": 90,
+    }
+
+    findings = (
+        vulnerabilities
+        + misconfigurations
+        + secrets
+    )
+
+    if not findings:
+        return -1
+
+    severities = [
+        finding["severity"].upper()
+        for finding in findings
+    ]
+
+    # Unknown or unsupported severity: do not automatically merge.
+    if any(severity not in delays for severity in severities):
+        return -1
+
+    # For a combined PR, use the longest waiting period.
+    return max(delays[severity] for severity in severities)
 
 
 def safe_text(value, limit=300):
@@ -343,13 +372,11 @@ def write_report(
     lines.extend(["", "## Secret findings", ""])
 
     if secrets:
-        for item in secrets:
-            line = item["line"] or "unknown"
-            lines.append(
-                f"- **{item['id']}** ({item['severity']}); "
-                f"{item['target']}, line {line}. "
-                "Secret value omitted. Rotate exposed credentials."
-            )
+        lines.append(
+            "- Secret findings detected. Detailed secret-derived metadata is "
+            "intentionally excluded from this report. Review Trivy output in a "
+            "restricted environment and rotate exposed credentials."
+        )
     else:
         lines.append("- None.")
 
@@ -361,6 +388,27 @@ def write_report(
         "- Only explicitly implemented misconfiguration fixes are applied.",
         "- Secret findings require credential rotation.",
         "- Review all changes before merging this pull request.",
+        "",
+    ])
+
+    merge_delay = get_merge_delay(
+        vulnerabilities,
+        misconfigurations,
+        secrets,
+    )
+
+    if merge_delay == -1:
+        policy_text = "Automatic merging disabled: unknown or no findings."
+    else:
+        policy_text = f"Automatic merging after {merge_delay} calendar days."
+
+    lines.extend([
+        "",
+        "## Automatic merge policy",
+        "",
+        policy_text,
+        "",
+        f"<!-- trivy-merge-delay-days: {merge_delay} -->",
         "",
     ])
 
