@@ -5,10 +5,10 @@ Secret values and source-code excerpts are intentionally excluded.
 
 ## Summary
 
-- Dependency vulnerabilities: 75
+- Dependency vulnerabilities: 110
 - Misconfigurations: 3
 - Secret findings: 0
-- Automatic corrections applied: 26
+- Automatic corrections applied: 36
 
 ## Corrections applied
 
@@ -19,6 +19,7 @@ Secret values and source-code excerpts are intentionally excluded.
 - Updated Python dependency PyJWT to 2.14.0 in requirements.txt
 - Updated Python dependency PyJWT to 2.15.0 in requirements.txt
 - Updated Python dependency PyJWT to 2.13.0 in requirements.txt
+- Updated Python dependency aiohttp to 3.14.4 in requirements.txt
 - Updated Python dependency aiohttp to 3.14.3 in requirements.txt
 - Updated Python dependency aiohttp to 3.14.4 in requirements.txt
 - Updated Python dependency aiohttp to 3.14.0 in requirements.txt
@@ -27,17 +28,26 @@ Secret values and source-code excerpts are intentionally excluded.
 - Updated Python dependency aiohttp to 3.14.4 in requirements.txt
 - Updated Python dependency aiohttp to 3.14.0 in requirements.txt
 - Updated Python dependency aiohttp to 3.14.1 in requirements.txt
+- Updated Python dependency cryptography to 50.0.0 in requirements.txt
 - Updated Python dependency cryptography to 49.0.0 in requirements.txt
 - Updated Python dependency cryptography to 48.0.1 in requirements.txt
 - Updated Python dependency cryptography to 49.0.0 in requirements.txt
 - Updated Python dependency paramiko to 3.4.0 in requirements.txt
 - Updated Python dependency paramiko to 5.0.0 in requirements.txt
-- Updated Python dependency pymongo to 4.18.3 in requirements.txt
 - Updated Python dependency pymongo to 4.18.2 in requirements.txt
 - Updated Python dependency pymongo to 4.6.3 in requirements.txt
 - Updated Python dependency pymongo to 4.18.1 in requirements.txt
 - Updated Python dependency pymongo to 4.18.2 in requirements.txt
-- Updated Python dependency pymongo to 4.18.3 in requirements.txt
+- Updated Python dependency PyJWT to 2.14.0 in requirements.txt
+- Updated Python dependency PyJWT to 2.15.0 in requirements.txt
+- Updated Python dependency PyJWT to 2.14.0 in requirements.txt
+- Updated Python dependency PyJWT to 2.15.0 in requirements.txt
+- Updated Python dependency aiohttp to 3.14.4 in requirements.txt
+- Updated Python dependency aiohttp to 3.14.3 in requirements.txt
+- Updated Python dependency aiohttp to 3.14.4 in requirements.txt
+- Updated Python dependency aiohttp to 3.14.2 in requirements.txt
+- Updated Python dependency aiohttp to 3.14.4 in requirements.txt
+- Updated Python dependency cryptography to 50.0.0 in requirements.txt
 
 ## Dependency vulnerabilities
 
@@ -115,7 +125,42 @@ Secret values and source-code excerpts are intentionally excluded.
 - **CVE-2026-88029** — pymongo: 4.0.1 → 4.18.1 (MEDIUM); adminui/requirements.txt
 - **CVE-2026-96747** — pymongo: 4.0.1 → 4.18.2 (MEDIUM); adminui/requirements.txt
 - **CVE-2024-34062** — tqdm: 4.62.3 → 4.66.3 (LOW); adminui/requirements.txt
-- **CVE-2026-106435** — pymongo: 4.18.2 → 4.18.3 (HIGH); requirements.txt
+- **CVE-2026-102268** — PyJWT: 2.13.0 → 2.14.0 (CRITICAL); requirements.txt
+- **CVE-2026-102266** — PyJWT: 2.13.0 → 2.14.0 (HIGH); requirements.txt
+- **CVE-2026-102267** — PyJWT: 2.13.0 → 2.14.0 (HIGH); requirements.txt
+- **CVE-2026-102271** — PyJWT: 2.13.0 → 2.14.0 (HIGH); requirements.txt
+- **CVE-2026-102272** — PyJWT: 2.13.0 → 2.14.0 (HIGH); requirements.txt
+- **CVE-2026-102273** — PyJWT: 2.13.0 → 2.14.0 (HIGH); requirements.txt
+- **GHSA-pxh4-856f-4h89** — PyJWT: 2.13.0 → 2.14.0 (HIGH); requirements.txt
+- **CVE-2026-101917** — PyJWT: 2.13.0 → 2.14.0 (MEDIUM); requirements.txt
+- **CVE-2026-101918** — PyJWT: 2.13.0 → 2.15.0 (MEDIUM); requirements.txt
+- **CVE-2026-102265** — PyJWT: 2.13.0 → 2.14.0 (MEDIUM); requirements.txt
+- **CVE-2026-102269** — PyJWT: 2.13.0 → 2.14.0 (MEDIUM); requirements.txt
+- **CVE-2026-102270** — PyJWT: 2.13.0 → 2.14.0 (MEDIUM); requirements.txt
+- **CVE-2026-102274** — PyJWT: 2.13.0 → 2.14.0 (MEDIUM); requirements.txt
+- **CVE-2026-102275** — PyJWT: 2.13.0 → 2.15.0 (MEDIUM); requirements.txt
+- **CVE-2026-103001** — PyJWT: 2.13.0 → no fixed version reported (MEDIUM); requirements.txt
+- **CVE-2026-111064** — aiohttp: 3.14.1 → 3.14.4 (HIGH); requirements.txt
+- **CVE-2026-111066** — aiohttp: 3.14.1 → 3.14.4 (HIGH); requirements.txt
+- **CVE-2026-123817** — aiohttp: 3.14.1 → 3.14.4 (HIGH); requirements.txt
+- **CVE-2026-128124** — aiohttp: 3.14.1 → 3.14.4 (HIGH); requirements.txt
+- **CVE-2026-128126** — aiohttp: 3.14.1 → 3.14.4 (HIGH); requirements.txt
+- **CVE-2026-128127** — aiohttp: 3.14.1 → 3.14.4 (HIGH); requirements.txt
+- **CVE-2026-128128** — aiohttp: 3.14.1 → 3.14.4 (HIGH); requirements.txt
+- **CVE-2026-128129** — aiohttp: 3.14.1 → 3.14.4 (HIGH); requirements.txt
+- **CVE-2026-128130** — aiohttp: 3.14.1 → 3.14.4 (HIGH); requirements.txt
+- **CVE-2026-128131** — aiohttp: 3.14.1 → 3.14.4 (HIGH); requirements.txt
+- **CVE-2026-128132** — aiohttp: 3.14.1 → 3.14.4 (HIGH); requirements.txt
+- **CVE-2026-69244** — aiohttp: 3.14.1 → 3.14.3 (HIGH); requirements.txt
+- **CVE-2026-111063** — aiohttp: 3.14.1 → 3.14.4 (MEDIUM); requirements.txt
+- **CVE-2026-111065** — aiohttp: 3.14.1 → 3.14.4 (MEDIUM); requirements.txt
+- **CVE-2026-111748** — aiohttp: 3.14.1 → 3.14.4 (MEDIUM); requirements.txt
+- **CVE-2026-111750** — aiohttp: 3.14.1 → 3.14.4 (MEDIUM); requirements.txt
+- **CVE-2026-128125** — aiohttp: 3.14.1 → 3.14.4 (MEDIUM); requirements.txt
+- **CVE-2026-59881** — aiohttp: 3.14.1 → 3.14.2 (MEDIUM); requirements.txt
+- **CVE-2026-69243** — aiohttp: 3.14.1 → 3.14.2 (MEDIUM); requirements.txt
+- **CVE-2026-111749** — aiohttp: 3.14.1 → 3.14.4 (LOW); requirements.txt
+- **CVE-2026-69247** — cryptography: 49.0.0 → 50.0.0 (HIGH); requirements.txt
 
 ## Misconfigurations
 
