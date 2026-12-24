@@ -1,497 +1,366 @@
-
 #!/usr/bin/env python3
 
 import argparse
 import json
-import os
 import re
 from pathlib import Path
-from cryptography.fernet import Fernet
 
 
-# --------------------------------------------------
-# Safe text handling
-# --------------------------------------------------
+def normalize_package(name):
+    """Normalize Python package names for matching."""
+    return re.sub(r"[-_.]+", "-", name).lower()
 
-def safe_text(value, limit=250):
-    """
-    Return sanitized text for reports.
-    Never use this function to process actual credentials.
-    """
-    if value is None:
-        return "Unknown"
 
-    text = str(value)
-    text = re.sub(r"[\r\n\t]+", " ", text)
-    text = re.sub(r"[\x00-\x1f\x7f]", "", text)
-
+def safe_text(value, limit=300):
+    """Keep report text short and remove control characters."""
+    text = str(value or "")
+    text = re.sub(r"[\x00-\x1f\x7f]", " ", text)
     return text[:limit]
 
 
-def _load_report_encryption_key():
-    key = os.environ.get("TRIVY_REPORT_KEY")
-    if not key:
-        raise SystemExit(
-            "ERROR: TRIVY_REPORT_KEY is not set. "
-            "Provide a Fernet key to encrypt the output report."
-        )
-    return key.encode("utf-8")
-
-
-def load_json(path):
-    with open(path, encoding="utf-8") as file:
+def load_report(path):
+    with open(path, "r", encoding="utf-8") as file:
         return json.load(file)
 
 
-# --------------------------------------------------
-# Python dependency remediation
-# --------------------------------------------------
+def get_findings(report):
+    vulnerabilities = []
+    misconfigurations = []
+    secrets = []
 
-def update_requirements(finding):
-    package = finding.get("PkgName", "")
-    fixed = finding.get("FixedVersion", "")
+    for result in report.get("Results", []):
+        target = result.get("Target", "unknown")
+        target = safe_text(target, 500)
 
-    if not package or not fixed:
-        return False
+        for item in result.get("Vulnerabilities", []) or []:
+            vulnerabilities.append({
+                "id": safe_text(item.get("VulnerabilityID")),
+                "package": safe_text(item.get("PkgName")),
+                "installed": safe_text(item.get("InstalledVersion")),
+                "fixed": safe_text(item.get("FixedVersion")),
+                "severity": safe_text(item.get("Severity")),
+                "target": target,
+            })
 
+        for item in result.get("Misconfigurations", []) or []:
+            misconfigurations.append({
+                "id": safe_text(item.get("ID")),
+                "title": safe_text(item.get("Title")),
+                "severity": safe_text(item.get("Severity")),
+                "target": target,
+                "line": item.get("CauseMetadata", {}).get("StartLine"),
+            })
+
+        for item in result.get("Secrets", []) or []:
+            # Intentionally do not copy Match, Code, Secret, or other
+            # fields that might contain the detected credential.
+            secrets.append({
+                "id": safe_text(item.get("RuleID")),
+                "severity": safe_text(item.get("Severity")),
+                "target": target,
+                "line": item.get("StartLine"),
+            })
+
+    return vulnerabilities, misconfigurations, secrets
+
+
+def first_fixed_version(value):
+    """Extract a simple version from Trivy's FixedVersion field."""
+    if not value:
+        return None
+
+    match = re.search(r"\d+(?:\.\d+)+(?:[-+._a-zA-Z0-9]*)?", value)
+    return match.group(0) if match else None
+
+
+def update_requirements(vulnerabilities):
+    """Update simple pinned or ranged requirements in requirements.txt."""
     path = Path("requirements.txt")
 
     if not path.exists():
-        return False
+        return []
 
-    lines = path.read_text(
-        encoding="utf-8"
-    ).splitlines()
+    lines = path.read_text(encoding="utf-8").splitlines()
+    changes = []
 
-    changed = False
-    output = []
+    for finding in vulnerabilities:
+        package = finding["package"]
+        fixed = first_fixed_version(finding["fixed"])
 
-    for line in lines:
-
-        # Only support simple package declarations.
-        match = re.match(
-            r"^(\s*)([A-Za-z0-9_.-]+)(\[[^\]]+\])?"
-            r"(\s*)(.*)$",
-            line
-        )
-
-        if not match:
-            output.append(line)
+        if not package or not fixed:
             continue
 
-        indent, name, extras, spacing, remainder = match.groups()
+        wanted = normalize_package(package)
 
-        if name.lower() != package.lower():
-            output.append(line)
-            continue
+        for index, line in enumerate(lines):
+            # Skip comments, URLs, editable installs, and complex entries.
+            if not line.strip() or line.lstrip().startswith(("#", "-", "git+")):
+                continue
 
-        # Do not rewrite environment markers, URLs,
-        # editable installs, or complex constraints.
-        if (
-            "@" in remainder
-            or ";" in remainder
-            or "#" in remainder
-            or "," in remainder
-        ):
-            output.append(line)
-            continue
+            match = re.match(
+                r"^(\s*)([A-Za-z0-9_.-]+)(\[[^\]]+\])?\s*(?:[<>=!~].*)?(\s*(?:#.*)?)$",
+                line,
+            )
 
-        if remainder.strip() and not re.match(
-            r"^(==|===|>=|<=|~=|!=|>|<)",
-            remainder.strip()
-        ):
-            output.append(line)
-            continue
+            if not match:
+                continue
 
-        output.append(
-            f"{indent}{name}{extras or ''}=={fixed}"
-        )
+            current_name = normalize_package(match.group(2))
 
-        changed = True
+            if current_name != wanted:
+                continue
 
-    if changed:
-        path.write_text(
-            "\n".join(output) + "\n",
-            encoding="utf-8"
-        )
+            extras = match.group(3) or ""
+            comment = match.group(4) or ""
+            replacement = f"{match.group(1)}{match.group(2)}{extras}=={fixed}{comment}"
 
-    return changed
+            if replacement != line:
+                lines[index] = replacement
+                changes.append(
+                    f"Updated Python dependency {package} to {fixed} in requirements.txt"
+                )
+
+            break
+
+    if changes:
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    return changes
 
 
-# --------------------------------------------------
-# npm dependency remediation
-# --------------------------------------------------
-
-def update_npm(finding):
-    package = finding.get("PkgName", "")
-    fixed = finding.get("FixedVersion", "")
-
-    if not package or not fixed:
-        return False
-
+def update_npm_dependencies(vulnerabilities):
+    """Update matching direct dependencies in adminui/package.json."""
     path = Path("adminui/package.json")
 
     if not path.exists():
-        return False
+        return []
 
-    data = load_json(path)
-    changed = False
+    try:
+        package_data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
 
-    for section in (
-        "dependencies",
-        "devDependencies",
-        "optionalDependencies"
-    ):
-        dependencies = data.get(section, {})
+    changes = []
 
-        if package in dependencies:
-            dependencies[package] = fixed
-            changed = True
+    for finding in vulnerabilities:
+        package = finding["package"]
+        fixed = first_fixed_version(finding["fixed"])
 
-    if changed:
+        if not package or not fixed:
+            continue
+
+        for section in ("dependencies", "devDependencies", "optionalDependencies"):
+            dependencies = package_data.get(section, {})
+
+            if package not in dependencies:
+                continue
+
+            old_version = dependencies[package]
+            new_version = f"^{fixed}"
+
+            if old_version != new_version:
+                dependencies[package] = new_version
+                changes.append(
+                    f"Updated npm dependency {package} to {new_version} "
+                    f"in adminui/package.json"
+                )
+
+    if changes:
         path.write_text(
-            json.dumps(data, indent=2) + "\n",
-            encoding="utf-8"
+            json.dumps(package_data, indent=2) + "\n",
+            encoding="utf-8",
         )
 
-    return changed
+    return changes
 
 
-# --------------------------------------------------
-# Approved remediation rules
-# --------------------------------------------------
+def apply_file_replacement_rules(findings, rules):
+    """
+    Apply only explicitly configured literal replacements.
 
-def apply_rules(findings, rules):
-
-    applied = []
-
-    for category, items in findings.items():
-
-        for finding in items:
-
-            finding_id = (
-                finding.get("VulnerabilityID")
-                or finding.get("RuleID")
-                or finding.get("ID")
-                or ""
-            )
-
-            for rule in rules:
-
-                if rule.get("category") != category:
-                    continue
-
-                if rule.get("id") != finding_id:
-                    continue
-
-                if category == "secrets":
-                    if not rule.get("secret_remediation", False):
-                        continue
-
-                file_path = Path(rule["file"])
-
-                if not file_path.exists():
-                    continue
-
-                original = file_path.read_text(
-                    encoding="utf-8"
-                )
-
-                updated, count = re.subn(
-                    rule["pattern"],
-                    rule["replacement"],
-                    original,
-                    count=rule.get("count", 1)
-                )
-
-                if count > 0:
-
-                    file_path.write_text(
-                        updated,
-                        encoding="utf-8"
-                    )
-
-                    applied.append(
-                        f"{category}: {finding_id} "
-                        f"in {file_path}"
-                    )
-
-                    break
-
-    return applied
-
-
-# --------------------------------------------------
-# Trivy result parsing
-# --------------------------------------------------
-
-def parse_findings(report):
-
-    findings = {
-        "vulnerabilities": [],
-        "misconfigurations": [],
-        "secrets": []
+    Rule format:
+    {
+      "rule_id": "RULE-ID",
+      "file": "Dockerfile",
+      "search": "insecure setting",
+      "replace": "safer setting",
+      "max_replacements": 1
     }
 
-    for result in report.get("Results", []):
+    Do not put actual secret values in this rules file.
+    """
+    changes = []
+    all_findings = findings["misconfigurations"] + findings["secrets"]
 
-        target = safe_text(result.get("Target", "Unknown"))
+    for rule in rules.get("replacements", []):
+        rule_id = rule.get("rule_id")
+        filename = rule.get("file")
+        search_text = rule.get("search")
+        replacement = rule.get("replace")
+        max_replacements = rule.get("max_replacements", 1)
 
-        # Vulnerabilities
-        for item in result.get("Vulnerabilities", []):
+        if not all([rule_id, filename, search_text, replacement]):
+            continue
 
-            findings["vulnerabilities"].append({
-                "VulnerabilityID": safe_text(
-                    item.get("VulnerabilityID")
-                ),
-                "PkgName": safe_text(item.get("PkgName")),
-                "InstalledVersion": safe_text(
-                    item.get("InstalledVersion")
-                ),
-                "FixedVersion": safe_text(
-                    item.get("FixedVersion")
-                ),
-                "Severity": safe_text(item.get("Severity")),
-                "Target": target
-            })
+        if not isinstance(max_replacements, int) or max_replacements < 1:
+            continue
 
-        # Misconfigurations
-        for item in result.get("Misconfigurations", []):
+        matched = any(
+            finding["id"] == rule_id
+            and (
+                finding["target"] == filename
+                or finding["target"].endswith("/" + filename)
+            )
+            for finding in all_findings
+        )
 
-            findings["misconfigurations"].append({
-                "ID": safe_text(item.get("ID")),
-                "Title": safe_text(item.get("Title")),
-                "Severity": safe_text(item.get("Severity")),
-                "Target": target
-            })
+        if not matched:
+            continue
 
-        # Secrets: explicitly exclude Match, Code,
-        # Secret, and other potentially sensitive fields.
-        for item in result.get("Secrets", []):
+        path = Path(filename)
 
-            findings["secrets"].append({
-                "RuleID": safe_text(item.get("RuleID")),
-                "Severity": safe_text(item.get("Severity")),
-                "Target": target,
-                "StartLine": item.get("StartLine"),
-                "EndLine": item.get("EndLine")
-            })
+        if not path.is_file():
+            continue
 
-    return findings
+        original = path.read_text(encoding="utf-8")
+
+        if search_text not in original:
+            continue
+
+        updated = original.replace(
+            search_text,
+            replacement,
+            max_replacements,
+        )
+
+        if updated != original:
+            path.write_text(updated, encoding="utf-8")
+            changes.append(
+                f"Applied configured remediation for {rule_id} in {filename}"
+            )
+
+    return changes
 
 
-# --------------------------------------------------
-# Markdown report
-# --------------------------------------------------
-
-def generate_report(findings, applied, output):
-
-    total = sum(
-        len(items)
-        for items in findings.values()
-    )
-
+def write_report(
+    output,
+    vulnerabilities,
+    misconfigurations,
+    secrets,
+    changes,
+):
     lines = [
-        "# Trivy Automatic Remediation Report",
+        "# Trivy automatic remediation report",
         "",
-        f"Total HIGH/CRITICAL findings: {total}",
+        "This report contains finding metadata only. Detected secret values "
+        "are deliberately excluded.",
         "",
-        "## Vulnerabilities",
-        ""
+        "## Summary",
+        "",
+        f"- Vulnerability findings: {len(vulnerabilities)}",
+        f"- Misconfiguration findings: {len(misconfigurations)}",
+        f"- Secret findings: {len(secrets)}",
+        f"- Automated changes applied: {len(changes)}",
+        "",
+        "## Changes applied",
+        "",
     ]
 
-    for item in findings["vulnerabilities"]:
-
-        lines.append(
-            f"- **{safe_text(item['VulnerabilityID'])}** "
-            f"| Package: {safe_text(item['PkgName'])} "
-            f"| Installed: {safe_text(item['InstalledVersion'])} "
-            f"| Fixed: {safe_text(item['FixedVersion'])} "
-            f"| Severity: {safe_text(item['Severity'])} "
-            f"| File: `{safe_text(item['Target'])}`"
-        )
-
-    lines.extend([
-        "",
-        "## Misconfigurations",
-        ""
-    ])
-
-    for item in findings["misconfigurations"]:
-
-        lines.append(
-            f"- **{safe_text(item['ID'])}** "
-            f"| {safe_text(item['Title'])} "
-            f"| Severity: {safe_text(item['Severity'])} "
-            f"| File: `{safe_text(item['Target'])}`"
-        )
-
-    lines.extend([
-        "",
-        "## Secret Findings",
-        "",
-        "Secret values are intentionally excluded from this report.",
-        ""
-    ])
-
-    for item in findings["secrets"]:
-
-        lines.append(
-            f"- Rule: **{safe_text(item['RuleID'])}** "
-            f"| Severity: {safe_text(item['Severity'])} "
-            f"| File: `{safe_text(item['Target'])}` "
-            f"| Line: {item['StartLine'] or 'Unknown'}"
-        )
-
-    lines.extend([
-        "",
-        "## Automatic Changes Applied",
-        ""
-    ])
-
-    if applied:
-
-        for change in applied:
-            lines.append(f"- {safe_text(change)}")
-
+    if changes:
+        lines.extend(f"- {safe_text(change)}" for change in changes)
     else:
-        lines.append("No automatic changes were applied.")
+        lines.append("- No automatic changes were applicable.")
+
+    lines.extend(["", "## Findings", "", "### Vulnerabilities", ""])
+
+    if vulnerabilities:
+        for item in vulnerabilities:
+            lines.append(
+                f"- **{item['id']}** — {item['package']} "
+                f"({item['installed']} → {item['fixed'] or 'no fixed version'}); "
+                f"severity: {item['severity']}; file: {item['target']}"
+            )
+    else:
+        lines.append("- None found.")
+
+    lines.extend(["", "### Misconfigurations", ""])
+
+    if misconfigurations:
+        for item in misconfigurations:
+            lines.append(
+                f"- **{item['id']}** — {item['title']}; "
+                f"severity: {item['severity']}; file: {item['target']}"
+            )
+    else:
+        lines.append("- None found.")
+
+    lines.extend(["", "### Secret findings", ""])
+
+    if secrets:
+        lines.append(
+            f"- {len(secrets)} secret finding(s) detected. "
+            "Details are intentionally omitted from persisted reports."
+        )
+    else:
+        lines.append("- None found.")
 
     lines.extend([
-        "",
-        "## Security Recommendations",
-        "",
-        "- Rotate all exposed credentials.",
-        "- Store replacement credentials in GitHub Secrets.",
-        "- Review all dependency upgrades.",
-        "- Review all configuration changes.",
-        "- Verify that findings are resolved before merging.",
-        "- Check Git history for previously committed secrets.",
         "",
         "## Important",
         "",
-        "This PR is automatically generated. "
-        "A finding is not considered resolved merely because "
-        "a remediation change was attempted."
+        "Automated changes must be reviewed before merging. "
+        "Dependency updates may require application testing. "
+        "Exposed credentials must be rotated; replacing a value in a file "
+        "does not invalidate a leaked credential.",
+        "",
     ])
 
-    report_text = "\n".join(lines) + "\n"
+    Path(output).write_text("\n".join(lines), encoding="utf-8")
 
-    key = _load_report_encryption_key()
-    encrypted_report = Fernet(key).encrypt(
-        report_text.encode("utf-8")
-    )
-
-    Path(output).write_bytes(encrypted_report)
-
-
-# --------------------------------------------------
-# Main
-# --------------------------------------------------
 
 def main():
-
     parser = argparse.ArgumentParser(
-        description="Free Trivy automatic remediation"
+        description="Apply safe, configured Trivy remediation rules."
     )
-
-    parser.add_argument(
-        "--report",
-        required=True
-    )
-
-    parser.add_argument(
-        "--rules",
-        required=True
-    )
-
-    parser.add_argument(
-        "--output",
-        required=True
-    )
-
+    parser.add_argument("--report", required=True)
+    parser.add_argument("--rules", required=True)
+    parser.add_argument("--output", required=True)
     args = parser.parse_args()
 
-    report_path = Path(args.report)
+    report = load_report(args.report)
+
     rules_path = Path(args.rules)
+    if rules_path.exists():
+        rules = json.loads(rules_path.read_text(encoding="utf-8"))
+    else:
+        rules = {"replacements": []}
 
-    if not report_path.exists():
-        raise SystemExit(
-            "ERROR: Trivy JSON report does not exist."
+    vulnerabilities, misconfigurations, secrets = get_findings(report)
+
+    changes = []
+    changes.extend(update_requirements(vulnerabilities))
+    changes.extend(update_npm_dependencies(vulnerabilities))
+
+    changes.extend(
+        apply_file_replacement_rules(
+            {
+                "misconfigurations": misconfigurations,
+                "secrets": secrets,
+            },
+            rules,
         )
-
-    if not rules_path.exists():
-        raise SystemExit(
-            "ERROR: Remediation rules file does not exist."
-        )
-
-    report = load_json(report_path)
-    rules = load_json(rules_path)
-
-    findings = parse_findings(report)
-
-    total = sum(
-        len(items)
-        for items in findings.values()
     )
 
-    print(f"Total findings: {total}")
-
-    if total == 0:
-        print("No HIGH or CRITICAL findings.")
-        return
-
-    applied = []
-
-    # Dependency updates
-    for item in findings["vulnerabilities"]:
-
-        changed = False
-
-        if item["FixedVersion"] == "Unknown":
-            continue
-
-        if item["Target"].endswith("requirements.txt"):
-            changed = update_requirements(item)
-
-        elif item["Target"].endswith("package-lock.json"):
-            # package-lock is generated from package.json.
-            # Do not edit the lockfile directly.
-            changed = False
-
-        elif item["Target"].endswith("package.json"):
-            changed = update_npm(item)
-
-        if changed:
-            applied.append(
-                f"Dependency update: {item['PkgName']} "
-                f"to {item['FixedVersion']}"
-            )
-
-    # Approved configuration and secret rules
-    rule_changes = apply_rules(
-        findings,
-        rules
+    write_report(
+        args.output,
+        vulnerabilities,
+        misconfigurations,
+        secrets,
+        changes,
     )
 
-    applied.extend(rule_changes)
-
-    # Generate report
-    generate_report(
-        findings,
-        applied,
-        args.output
-    )
-
-    print(f"Automatic changes: {len(applied)}")
-
-    print(
-        f"Unresolved findings: "
-        f"{total - len(applied)} (approximate; "
-        "changes may address multiple findings)"
-    )
-
-    print(f"Report written to: {args.output}")
+    print(f"Findings processed: {len(vulnerabilities) + len(misconfigurations) + len(secrets)}")
+    print(f"Automatic changes applied: {len(changes)}")
 
 
 if __name__ == "__main__":
