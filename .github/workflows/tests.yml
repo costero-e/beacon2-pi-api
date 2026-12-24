@@ -1,0 +1,167 @@
+name: Unit Tests
+
+on:
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unit-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-tests:
+    name: Python Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    services:
+      mongodb:
+        image: mongo:8.2.7
+        env:
+          MONGO_INITDB_ROOT_USERNAME: root
+          MONGO_INITDB_ROOT_PASSWORD: example
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --username root --password example --authenticationDatabase admin --eval 'db.adminCommand({ ping: 1 }).ok'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+          --health-start-period 10s
+
+    env:
+      # MongoDB connection
+      BEACON_MONGO_CONF: /dev/null
+      database_host: 127.0.0.1
+      database_port: "27017"
+      database_user: root
+      database_password: example
+      database_name: beacon_test
+      database_auth_source: admin
+      database_certificate: ""
+      database_cafile: ""
+      database_max_pool_size: "20"
+      database_min_pool_size: "0"
+      database_server_selection_timeout_ms: "5000"
+      database_connect_timeout_ms: "5000"
+
+      # Disable the configuration watcher in CI
+      BEACON_DISABLE_CONFIG_WATCHER: "true"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Configure Beacon filesystem paths
+        run: |
+          sudo ln -s "$GITHUB_WORKSPACE/beacon" /beacon
+
+      - name: Wait for MongoDB
+        run: |
+          python - <<'PY'
+          import time
+          from pymongo import MongoClient
+
+          client = MongoClient(
+              "mongodb://root:example@127.0.0.1:27017/"
+              "?authSource=admin",
+              serverSelectionTimeoutMS=2000,
+          )
+
+          for attempt in range(30):
+              try:
+                  client.admin.command("ping")
+                  print("MongoDB is ready")
+                  break
+              except Exception:
+                  if attempt == 29:
+                      raise
+                  time.sleep(2)
+
+          client.close()
+          PY
+
+      - name: Import MongoDB test fixtures
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from pymongo import MongoClient
+          from bson import json_util
+
+          data_path = (
+              Path("beacon/connections/mongo/data/test/v2_2_0")
+          )
+
+          collections = [
+              "datasets",
+              "individuals",
+              "cohorts",
+              "analyses",
+              "biosamples",
+              "genomicVariations",
+              "runs",
+              "targets",
+              "caseLevelData",
+          ]
+
+          client = MongoClient(
+              "mongodb://root:example@127.0.0.1:27017/"
+              "?authSource=admin"
+          )
+
+          db = client["beacon_test"]
+
+          # Ensure a clean database for this test run.
+          client.drop_database("beacon_test")
+
+          for collection_name in collections:
+              fixture_file = data_path / f"{collection_name}.json"
+
+              if not fixture_file.is_file():
+                  raise FileNotFoundError(
+                      f"Missing MongoDB fixture: {fixture_file}"
+                  )
+
+              documents = json_util.loads(
+                  fixture_file.read_text(encoding="utf-8")
+              )
+
+              if not isinstance(documents, list):
+                  raise ValueError(
+                      f"{fixture_file} must contain a JSON array"
+                  )
+
+              if documents:
+                  result = db[collection_name].insert_many(
+                      documents,
+                      ordered=True,
+                  )
+                  print(
+                      f"{collection_name}: "
+                      f"{len(result.inserted_ids)} documents imported"
+                  )
+              else:
+                  print(f"{collection_name}: empty fixture")
+
+          client.close()
+          PY
+
+      - name: Run unit tests
+        run: |
+          python -m unittest beacon.tests.__main__ -v
