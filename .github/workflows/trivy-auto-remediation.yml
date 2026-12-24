@@ -11,7 +11,7 @@ on:
 permissions:
   contents: write
   pull-requests: write
-  security-events: read
+  security-events: write
 
 concurrency:
   group: trivy-auto-remediation
@@ -38,7 +38,8 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Run Trivy filesystem scan
+      # First scan: JSON report for the remediation script.
+      - name: Scan repository with Trivy
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
@@ -49,18 +50,18 @@ jobs:
           output: trivy-results.json
           exit-code: "0"
 
-      - name: Apply automatic remediation rules
+      - name: Apply automatic remediation
         run: |
           python scripts/trivy_remediate.py \
             --report trivy-results.json \
-            --rules .github/security/remediation-rules.json \
             --output security-remediation-report.md
 
-      - name: Refresh npm lockfile
+      # Update the npm lockfile if package.json was changed.
+      - name: Update npm lockfile
         if: hashFiles('adminui/package.json') != ''
         working-directory: adminui
         run: |
-          if [ -f package-lock.json ]; then
+          if [ -f package-lock.json ] && ! git diff --quiet -- package.json; then
             npm install --package-lock-only --ignore-scripts
           fi
 
@@ -81,12 +82,36 @@ jobs:
         run: |
           python -m compileall -q scripts
 
-      - name: Check whether remediation changed files
+      # Scan again after remediation.
+      - name: Rescan repository with Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,misconfig,secret
+          severity: HIGH,CRITICAL
+          format: sarif
+          output: trivy-results.sarif
+          exit-code: "0"
+
+      - name: Upload Trivy results to GitHub Code Scanning
+        uses: github/codeql-action/upload-sarif@v4
+        if: always() && hashFiles('trivy-results.sarif') != ''
+        with:
+          sarif_file: trivy-results.sarif
+          category: trivy
+
+      # Only create a PR when actual source/dependency files changed.
+      - name: Check for remediation changes
         id: changes
         run: |
-          if git diff --quiet -- . ':!security-remediation-report.md'; then
+          if git diff --quiet -- \
+            Dockerfile \
+            requirements.txt \
+            adminui/package.json \
+            adminui/package-lock.json; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "No source files were changed."
+            echo "No source changes to submit."
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
             echo "Remediation changes detected."
@@ -100,15 +125,14 @@ jobs:
           branch: security/trivy-auto-remediation
           delete-branch: false
           draft: true
-          title: "Security: automated Trivy remediation"
-          commit-message: "security: apply automated Trivy remediations"
+          title: "Security: automatic Trivy remediation"
+          commit-message: "security: apply automatic Trivy fixes"
           body-path: security-remediation-report.md
           add-paths: |
+            Dockerfile
             requirements.txt
             adminui/package.json
             adminui/package-lock.json
-            Dockerfile
-            **/Dockerfile
             security-remediation-report.md
 
       - name: Upload sanitized remediation report
