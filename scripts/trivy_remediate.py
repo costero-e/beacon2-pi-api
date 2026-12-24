@@ -16,11 +16,7 @@ def get_merge_delay(vulnerabilities, misconfigurations, secrets):
         "LOW": 90,
     }
 
-    findings = (
-        vulnerabilities
-        + misconfigurations
-        + secrets
-    )
+    findings = vulnerabilities + misconfigurations + secrets
 
     if not findings:
         return -1
@@ -30,12 +26,11 @@ def get_merge_delay(vulnerabilities, misconfigurations, secrets):
         for finding in findings
     ]
 
-    # Unknown or unsupported severity: do not automatically merge.
     if any(severity not in delays for severity in severities):
         return -1
 
-    # For a combined PR, use the longest waiting period.
-    return max(delays[severity] for severity in severities)
+    # Use the shortest delay: the highest severity wins.
+    return min(delays[severity] for severity in severities)
 
 
 def safe_text(value, limit=300):
