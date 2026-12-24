@@ -171,7 +171,7 @@ jobs:
           steps.changes.outputs.changed == 'true' &&
           steps.policy.outputs.days == '0'
         env:
-          GH_TOKEN: ${{ secrets.PR_AUTOMATION_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ steps.create-pr.outputs.pull-request-number }}
         run: |
           if [ -z "$PR_NUMBER" ]; then
