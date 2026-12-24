@@ -64,7 +64,7 @@ jobs:
       - name: Apply automatic remediation rules
         id: remediate
         run: |
-          python scripts/trivy-remediate.py \
+          python scripts/trivy_remediate.py \
             --report trivy-results.json \
             --rules .github/security/remediation-rules.json \
             --output security-remediation-report.md
