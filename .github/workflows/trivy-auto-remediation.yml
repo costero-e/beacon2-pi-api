@@ -1,9 +1,7 @@
+
 name: Trivy Automatic Remediation
 
 on:
-  push:
-    branches:
-      - main
   schedule:
     - cron: "* * * * *"
   workflow_dispatch:
@@ -135,6 +133,21 @@ jobs:
             adminui/package.json
             adminui/package-lock.json
             security-remediation-report.md
+
+      - name: Update Trivy remediation branch
+        if: steps.create-pr.outputs.pull-request-number != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.create-pr.outputs.pull-request-number }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          echo "Updating Trivy remediation PR #$PR_NUMBER against main."
+
+          gh api \
+            --method PUT \
+            "repos/$REPOSITORY/pulls/$PR_NUMBER/update-branch"
+
+          echo "Trivy remediation branch update requested."
 
       - name: Read automatic merge policy
         id: policy
